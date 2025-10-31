@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Car Multiplayer</title>
+<style>
+  body { margin:0; background:#222; display:flex; flex-direction:column; justify-content:center; align-items:center; height:100vh; font-family:Arial; }
+  #roomSelect { background:#333; padding:20px; border-radius:10px; margin-bottom:20px; display:block; }
+  #roomSelect.hidden { display:none; }
+  #roomSelect h2 { color:#fff; margin:0 0 15px 0; text-align:center; }
+  #roomInput { padding:10px; font-size:16px; border:none; border-radius:5px; width:200px; margin-right:10px; }
+  #joinBtn { padding:10px 20px; font-size:16px; background:#4CAF50; color:white; border:none; border-radius:5px; cursor:pointer; }
+  #joinBtn:active { background:#45a049; }
+  .roomBtn { padding:10px 20px; margin:5px; background:#555; color:white; border:none; border-radius:5px; cursor:pointer; font-size:14px; }
+  .roomBtn:active { background:#666; }
+  #gameContainer { display:none; }
+  #gameContainer.active { display:flex; flex-direction:column; align-items:center; }
+  #roomInfo { color:#fff; margin-bottom:5px; font-size:14px; }
+  #healthBar { width:300px; height:20px; background:#333; border:2px solid #fff; border-radius:5px; margin-bottom:5px; overflow:hidden; }
+  #healthFill { height:100%; background:linear-gradient(90deg, #ff0000, #ff6666); transition:width 0.3s; }
+  #gameArea { width:300px; height:550px; background:#444; border:4px solid #fff; position:relative; overflow:hidden; }
+  .car { width:50px; height:80px; position:absolute; border-radius:6px; }
+  #player { background:red; }
+  .opponent { background:blue; }
+  #controls { display:grid; grid-template-columns:1fr 1fr 1fr; grid-template-rows:1fr 1fr; width:100%; max-width:400px; margin-top:10px; gap:10px; }
+  #controls button { height:70px; font-size:24px; background:#555; color:#fff; border:2px solid #fff; border-radius:10px; cursor:pointer; }
+  #controls button:active { background:#777; transform:scale(0.95); }
+  #left::after { content:'◄'; }
+  #right::after { content:'►'; }
+  #up::after { content:'▲'; }
+  #down::after { content:'▼'; }
+  #up { grid-column:2; grid-row:1; }
+  #down { grid-column:2; grid-row:2; }
+  #left { grid-column:1; grid-row:2; }
+  #right { grid-column:3; grid-row:2; }
+  #gameOver { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); background:rgba(0,0,0,0.9); padding:30px; border-radius:15px; color:#fff; text-align:center; display:none; z-index:10; }
+  #gameOver.show { display:block; }
+  #gameOver h1 { margin:0 0 20px 0; font-size:32px; }
+  #gameOver button { padding:15px 30px; font-size:18px; background:#4CAF50; color:white; border:none; border-radius:5px; cursor:pointer; }
+  #gameOver button:active { background:#45a049; }
+</style>
+</head>
+<body>
+
+<div id="roomSelect">
+  <h2>Pilih Room</h2>
+  <div>
+    <input type="text" id="roomInput" placeholder="Nama room" value="room1">
+    <button id="joinBtn">Join</button>
+  </div>
+  <div style="margin-top:15px;">
+    <button class="roomBtn" onclick="quickJoin('room1')">Room 1</button>
+    <button class="roomBtn" onclick="quickJoin('room2')">Room 2</button>
+    <button class="roomBtn" onclick="quickJoin('room3')">Room 3</button>
+  </div>
+</div>
+
+<div id="gameContainer">
+  <div id="roomInfo">Room: <span id="currentRoom"></span></div>
+  <div id="healthBar">
+    <div id="healthFill" style="width:100%"></div>
+  </div>
+  <div id="gameArea">
+    <div id="player" class="car"></div>
+    <div id="gameOver">
+      <h1 id="gameOverText">Game Over</h1>
+      <button onclick="location.reload()">Main Lagi</button>
+    </div>
+  </div>
+  <div id="controls">
+    <button id="up"></button>
+    <button id="left"></button>
+    <button id="down"></button>
+    <button id="right"></button>
+  </div>
+</div>
+
+<script>
+const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+const ws = new WebSocket(protocol + "//" + window.location.host);
+const gameArea = document.getElementById("gameArea");
+const player = document.getElementById("player");
+const roomSelect = document.getElementById("roomSelect");
+const gameContainer = document.getElementById("gameContainer");
+const roomInput = document.getElementById("roomInput");
+const currentRoomSpan = document.getElementById("currentRoom");
+const healthFill = document.getElementById("healthFill");
+const gameOverDiv = document.getElementById("gameOver");
+const gameOverText = document.getElementById("gameOverText");
+
+let playerX = 125;
+let playerY = 10;
+let isMovingLeft = false;
+let isMovingRight = false;
+let isMovingUp = false;
+let isMovingDown = false;
+let opponents = {};
+let inRoom = false;
+let health = 100;
+let gameActive = false;
+let lastCollisionTime = {};
+let gameStartTime = 0;
+const GAME_DURATION = 60000;
+
+player.style.left = playerX + "px";
+player.style.bottom = playerY + "px";
+
+function joinRoom(roomName) {
+  if (ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: 'join', room: roomName }));
+  }
+}
+
+function quickJoin(roomName) {
+  roomInput.value = roomName;
+  joinRoom(roomName);
+}
+
+document.getElementById("joinBtn").onclick = () => {
+  const roomName = roomInput.value.trim();
+  if (roomName) {
+    joinRoom(roomName);
+  }
+};
+
+roomInput.onkeypress = (e) => {
+  if (e.key === 'Enter') {
+    const roomName = roomInput.value.trim();
+    if (roomName) {
+      joinRoom(roomName);
+    }
+  }
+};
+
+function checkCollision(x1, y1, x2, y2) {
+  const carWidth = 50;
+  const carHeight = 80;
+  return !(x1 + carWidth < x2 || x1 > x2 + carWidth || 
+           y1 + carHeight < y2 || y1 > y2 + carHeight);
+}
+
+function updateHealth(damage) {
+  health = Math.max(0, health - damage);
+  healthFill.style.width = health + '%';
+  
+  if (health <= 0 && gameActive) {
+    gameActive = false;
+    gameOverText.textContent = 'Kamu Kalah!';
+    gameOverDiv.classList.add('show');
+  }
+}
+
+function checkWin() {
+  if (Date.now() - gameStartTime >= GAME_DURATION && gameActive) {
+    gameActive = false;
+    gameOverText.textContent = 'Kamu Menang!';
+    gameOverDiv.classList.add('show');
+  }
+}
+
+ws.onmessage = (event) => {
+  const data = JSON.parse(event.data);
+
+  if (data.type === 'joined') {
+    Object.values(opponents).forEach(op => op.remove());
+    opponents = {};
+    lastCollisionTime = {};
+    health = 100;
+    healthFill.style.width = '100%';
+    gameActive = true;
+    gameStartTime = Date.now();
+    gameOverDiv.classList.remove('show');
+    
+    inRoom = true;
+    currentRoomSpan.textContent = data.room;
+    roomSelect.classList.add('hidden');
+    gameContainer.classList.add('active');
+  } else if (data.type === 'disconnect') {
+    if (opponents[data.id]) {
+      opponents[data.id].remove();
+      delete opponents[data.id];
+      delete lastCollisionTime[data.id];
+    }
+  } else if (data.type === 'move') {
+    if (!opponents[data.id]) {
+      let op = document.createElement("div");
+      op.classList.add("car", "opponent");
+      gameArea.appendChild(op);
+      opponents[data.id] = op;
+    }
+    opponents[data.id].style.left = data.x + "px";
+    opponents[data.id].style.bottom = data.y + "px";
+  }
+};
+
+const leftBtn = document.getElementById("left");
+const rightBtn = document.getElementById("right");
+const upBtn = document.getElementById("up");
+const downBtn = document.getElementById("down");
+
+leftBtn.ontouchstart = leftBtn.onmousedown = (e) => {
+  e.preventDefault();
+  isMovingLeft = true;
+};
+leftBtn.ontouchend = leftBtn.onmouseup = leftBtn.onmouseleave = () => {
+  isMovingLeft = false;
+};
+
+rightBtn.ontouchstart = rightBtn.onmousedown = (e) => {
+  e.preventDefault();
+  isMovingRight = true;
+};
+rightBtn.ontouchend = rightBtn.onmouseup = rightBtn.onmouseleave = () => {
+  isMovingRight = false;
+};
+
+upBtn.ontouchstart = upBtn.onmousedown = (e) => {
+  e.preventDefault();
+  isMovingUp = true;
+};
+upBtn.ontouchend = upBtn.onmouseup = upBtn.onmouseleave = () => {
+  isMovingUp = false;
+};
+
+downBtn.ontouchstart = downBtn.onmousedown = (e) => {
+  e.preventDefault();
+  isMovingDown = true;
+};
+downBtn.ontouchend = downBtn.onmouseup = downBtn.onmouseleave = () => {
+  isMovingDown = false;
+};
+
+setInterval(() => {
+  if (!gameActive) return;
+  
+  if (isMovingLeft) {
+    playerX = Math.max(0, playerX - 5);
+  }
+  if (isMovingRight) {
+    playerX = Math.min(250, playerX + 5);
+  }
+  if (isMovingUp) {
+    playerY = Math.min(470, playerY + 5);
+  }
+  if (isMovingDown) {
+    playerY = Math.max(0, playerY - 5);
+  }
+  
+  player.style.left = playerX + "px";
+  player.style.bottom = playerY + "px";
+  
+  Object.entries(opponents).forEach(([id, opElement]) => {
+    const opX = parseInt(opElement.style.left);
+    const opY = parseInt(opElement.style.bottom);
+    
+    if (checkCollision(playerX, playerY, opX, opY)) {
+      const now = Date.now();
+      if (!lastCollisionTime[id] || now - lastCollisionTime[id] > 1000) {
+        lastCollisionTime[id] = now;
+        updateHealth(10);
+      }
+    }
+  });
+  
+  checkWin();
+  
+  if (inRoom && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: 'move', x: playerX, y: playerY }));
+  }
+}, 30);
+</script>
+</body>
+</html>
